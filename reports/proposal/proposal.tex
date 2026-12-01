@@ -1,0 +1,91 @@
+\documentclass[sigconf,nonacm]{acmart}
+\settopmatter{printacmref=false, printccs=false, printfolios=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+\usepackage{booktabs}
+\usepackage{tabularx}
+
+\begin{document}
+
+\title{Reproducing Hierarchical Visual Primitive Experts and Robustifying Them with Adversarial Primitive Augmentation for Compositional Zero-Shot Learning}
+\subtitle{CS 412 Machine Learning --- Project Proposal (Application Track)}
+
+\author{Xinshuo Wang}
+\affiliation{%
+  \institution{}
+  \city{}\state{}\country{}}
+\email{UIN: 655193475}
+
+\renewcommand{\shortauthors}{Xinshuo Wang (UIN 655193475)}
+
+\begin{abstract}
+Compositional zero-shot learning (CZSL) asks a model to recognize \emph{attribute--object} compositions (e.g., \textit{canvas loafers}) whose combination never appears in training, by recombining primitives learned from seen pairs. This project will (i) reproduce CoT (ICCV 2023)~\cite{kim2023cot}, on three standard benchmarks, and (ii) extend it with feature-level adversarial augmentation of the attribute and object primitives, a context-aware fusion of primitives, and a knowledge-based feasibility filter. We will compare against representative CZSL methods under closed- and open-world protocols, and build an interactive demo.
+\end{abstract}
+
+\maketitle
+
+\section{Problem Description}
+\paragraph{Motivation.} Visual concepts are compositional: the same object appears in many states (\textit{sliced}, \textit{ripe}, \textit{rotten apple}) and the same attribute applies to many objects (\textit{leather boots}, \textit{leather sandals}). The number of attribute--object pairs grows multiplicatively with the vocabularies, so collecting labeled images for every pair is impossible, and many valid pairs are rare or absent in any training set. Recognizing such unseen compositions matters in practice, e.g., fine-grained product search in e-commerce, open-vocabulary image retrieval, and robots that must understand object states. Humans do this effortlessly: having seen \textit{wet dogs} and \textit{dry streets}, we recognize a \textit{wet street}. CZSL studies how to give models the same ability.
+
+\paragraph{Formal definition.} Let $\mathcal{A}$ and $\mathcal{O}$ be the attribute and object vocabularies and $\mathcal{Y}=\mathcal{A}\times\mathcal{O}$ the set of all compositions. $\mathcal{Y}$ is split into seen pairs $\mathcal{Y}_s$ and unseen pairs $\mathcal{Y}_u$ with $\mathcal{Y}_s\cap\mathcal{Y}_u=\emptyset$. The training set $\mathcal{D}_{tr}=\{(x_i,y_i)\}$ contains only images $x_i$ with labels $y_i=(a_i,o_i)\in\mathcal{Y}_s$. A model learns a compatibility score $c(x,a,o)$ and predicts
+\begin{equation}
+\hat y=\arg\max_{(a,o)\in\mathcal{Y}_{test}} c(x,a,o).
+\end{equation}
+In the \emph{closed-world} (generalized) setting, $\mathcal{Y}_{test}=\mathcal{Y}_s\cup\mathcal{Y}_u$ contains the seen pairs and a known list of unseen test pairs. In the harder \emph{open-world} setting, $\mathcal{Y}_{test}=\mathcal{Y}$, i.e., every possible pair is a candidate: 192 pairs on UT-Zappos, 28{,}175 on MIT-States and 278{,}362 on C-GQA, most of which are implausible.
+
+\paragraph{Challenges.} (i) \emph{Contextuality}: an attribute looks very different on different objects (\textit{wet dog} vs.\ \textit{wet street}), so attribute and object features are visually entangled and hard to recombine. (ii) \emph{Seen bias}: models trained only on $\mathcal{Y}_s$ assign systematically higher scores to seen pairs, which hurts unseen accuracy. (iii) \emph{Huge, noisy output space} in the open world, where the model must also reject infeasible pairs such as \textit{metallic cloud}. (iv) \emph{Fine-grained and long-tailed attributes}: e.g., \textit{leather} vs.\ \textit{synthetic} shoes differ only in subtle texture cues, and a few attributes dominate the training data.
+
+\paragraph{Evaluation.} Following the standard protocol~\cite{purushwalkam2019tmn,mancini2021compcos}, a calibration bias $\beta$ is added to the scores of unseen pairs. Sweeping $\beta$ traces a curve of seen accuracy (S) vs.\ unseen accuracy (U). We report best S, best U, the best harmonic mean $\mathrm{HM}=\max_\beta 2SU/(S+U)$, and the area under the S--U curve (AUC). HM and AUC are the main metrics; we also report attribute and object accuracy to analyze primitive recognition.
+
+\paragraph{Data.} We use the natural generalized splits~\cite{purushwalkam2019tmn} of three public benchmarks (Table~\ref{tab:data}). \textbf{UT-Zappos}~\cite{yu2014zappos} contains shoe images with 16 fine-grained material attributes and 12 shoe types; it is small but visually subtle. \textbf{MIT-States}~\cite{isola2015mit} contains about 53k web images of general objects in different states (115 attributes, 245 objects); its labels are known to be noisy. \textbf{C-GQA}~\cite{naeem2021cge}, built from GQA scene images, has the largest label space (413 attributes, 674 objects, 7,767 pairs in the closed world) and is the most challenging. All images are resized to $224\times224$; training uses random resized crops and horizontal flips.
+
+\begin{table}[h]
+\caption{Dataset statistics (s/u: seen/unseen pairs).}
+\label{tab:data}
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrccr}
+\toprule
+Dataset & $|\mathcal{A}|$ & $|\mathcal{O}|$ & Train pairs & Val / Test pairs (s/u) & Train / Val / Test imgs \\
+\midrule
+UT-Zappos~\cite{yu2014zappos} & 16 & 12 & 83 & 15/15, 18/18 & 23.0k / 3.2k / 2.9k \\
+MIT-States~\cite{isola2015mit} & 115 & 245 & 1262 & 300/300, 400/400 & 30.3k / 10.4k / 13.0k \\
+C-GQA~\cite{naeem2021cge} & 413 & 674 & 5592 & 1040/1252, 888/923 & 26.9k / 7.3k / 5.1k \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Brief Survey and How This Work Differs}
+\paragraph{Composing primitives.} Early CZSL methods learn attributes and objects separately and then combine them. RedWine~\cite{misra2017redwine} composes the classifier weights of the two primitives; attributes as operators~\cite{nagarajan2018aoop} model an attribute as a linear transformation of the object embedding; TMN~\cite{purushwalkam2019tmn} uses a gating network to reconfigure a set of modules for each pair; and Atzmon et al.~\cite{atzmon2020causal} encourage attribute and object representations to be independent from a causal view. CGE~\cite{naeem2021cge} learns pair embeddings with a graph convolutional network over attributes, objects and pairs, so that unseen pairs borrow information from related seen ones. All these methods match pairs against a single global image feature, in which attribute and object information is mixed.
+
+\paragraph{Visual disentanglement.} Later work separates the primitives in the visual space. OADis~\cite{saini2022oadis} uses image pairs that share an attribute or an object to pull out the shared part; ADE~\cite{hao2023ade} does this with cross-attention between such images; CANet~\cite{wang2023canet} learns attribute features conditioned on the recognized object, since an attribute looks different on different objects. CLIP-based methods such as CSP~\cite{nayak2023csp} and Troika~\cite{huang2024troika} instead learn text prompts for attributes, objects and pairs; they are strong but rely on a much larger vision--language backbone.
+
+\paragraph{Open world and robustness.} In the open world, CompCos~\cite{mancini2021compcos} estimates the feasibility of each pair from primitive similarities and masks out infeasible ones, and KG-SP~\cite{karthik2022kgsp} uses external knowledge to filter implausible pairs. Separately, adversarial perturbations such as FGSM~\cite{goodfellow2015fgsm} and PGD~\cite{madry2018pgd} were designed to test and improve robustness, but AdvProp~\cite{xie2020advprop} showed that they can also act as strong data augmentation that improves clean accuracy. PBadv~\cite{li2024pbadv} is an early attempt to use primitive-level adversarial training for CZSL.
+
+\paragraph{The reproduced paper. } CoT~\cite{kim2023cot} builds \emph{primitive experts} on a ViT-B/16~\cite{dosovitskiy2021vit}: the object feature $f_o$ comes from the final \texttt{[CLS]} token, and the attribute feature $f_a$ aggregates layers 3/6/9 with object-guided attention. 
+
+\paragraph{What is different.} Besides an independent reproduction of CoT, we propose three additions, each targeting a limitation of CoT:
+\begin{enumerate}
+\item \emph{Adversarial robustness module.} CoT trains only on clean seen-pair features and may overfit spurious correlations. We perturb the primitive features along the loss gradient and require the attribute, object and pair classifiers to stay correct on them, adding an adversarial loss to the training objective.
+
+\item \emph{Context-aware fusion.} CoT composes and by concatenation; we fuse them with the visual features via convolution and self-attention.
+\item \emph{Feasibility filter.} CoT has no model of plausible pairs in the open world; we keep a pair only if its ConceptNet~\cite{speer2017conceptnet} score is at least a fixed threshold.
+\end{enumerate}
+We will also test whether the gain needs \emph{adversarial} directions (FGSM vs.\ random noise vs.\ PGD) and where it appears (seen vs.\ unseen pairs).
+
+\section{Preliminary Plan and Milestones}
+Setup: one RTX 4080 Laptop GPU (12\,GB), PyTorch, ViT-B/16; code and commits on GitHub. Baselines (CompCos, CGE, OADis, ADE, CoT) are compared under the same protocol.
+\begin{itemize}
+\item \textbf{By Oct 1:} Study CoT and related work; design the improvements. \emph{Proposal.}
+\item \textbf{Oct 1--15:} Prepare the three datasets; reproduce CoT and compare with its published numbers.
+\item \textbf{Oct 15--Nov 1:} Implement the adversarial module; ablations on UT-Zappos. \emph{Intermediate report.}
+\item \textbf{Nov 1--10:} Add fusion and the feasibility filter; open-world evaluation; perturbation-type comparison; demo. 
+\item \textbf{Nov 10--Nov 22:} Full ablations, error analysis. \emph{Final report.}
+\end{itemize}
+Main risk: limited compute on C-GQA; we will use mixed precision and fall back to a frozen backbone if needed.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\end{document}
