@@ -1,0 +1,90 @@
+config_name: 'mit-states'
+
+DATASET:
+  root_dir: 'dataset/mit-states/'
+  name: 'mit-states'
+  splitname: 'compositional-split-natural'
+
+MODEL:
+  load_checkpoint:
+
+  img_emb_dim: 768
+  img_emb_drop: 0.35
+  num_negs: 4
+
+  wordembs: 'gl+w2v'
+  wordemb_compose: 'obj-conditioned'
+  wordemb_compose_dropout: 0.1
+
+  dropout: true
+  norm: true
+
+  emb_dim: 600
+
+  lambda_attn: 10.0
+  attn_normalized: True
+
+  classifier: 'cosine'
+  cosine_cls_temp: 0.05
+
+  w_loss_main: 1.0
+
+  use_attr_loss: True
+  w_loss_attr: 0.25
+
+  use_obj_loss: True
+  w_loss_obj: 0.25
+
+  use_emb_pair_loss: True
+  emb_loss_main: 0.1
+
+  use_composed_pair_loss: True
+  unseen_loss_ratio: 0.125
+  seen_loss_ratio: 0.125
+
+TRAIN:
+  log_dir: 'logs/log_file'
+  checkpoint_dir: 'logs/checkpoints'
+  num_workers: 2
+  seed: 124
+
+  batch_size: 50 #128
+  test_batch_size: 20 #64
+
+  finetune_backbone: True
+  use_precomputed_features: False
+  comb_features: False
+#T F F --finetuing VIT
+#F F F --frozen VIT
+  lr_word_embedding: 2.5e-6
+  lr_encoder: 1e-5
+  lr: 1e-4
+  wd: 5e-5
+
+  disp_interval: 283
+  save_every_epoch: 1
+  eval_every_epoch: 1
+
+  start_epoch: 1
+  start_epoch_validate: 1
+  max_epoch: 7
+  final_max_epoch: 7
+
+  start_syn: 50
+  attack_weight: 5.0
+  cosine_scale_p: 40
+  cosine_scale_so: 50
+  calibration_weights: 0.05
+  threshold: 0.05
+  threshold_trials: 50
+  kbfile: npys/mit_conceptnet.npy
+
+
+
+  decay_strategy: 'milestone'
+  decay_factor: 0.1
+  aug_epoch: 20 #Start Minority Attribute Augmentation 24
+  lr_decay_milestones: [19,30]
+
+EVAL:
+  topk: 1

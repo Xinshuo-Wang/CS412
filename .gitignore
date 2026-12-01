@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+
+# data, checkpoints and logs are not tracked
+code/dataset/
+code/logs/
+*.pth
+*.pt
+*.t7
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
