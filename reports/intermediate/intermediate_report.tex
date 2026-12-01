@@ -1,0 +1,187 @@
+\documentclass[sigconf,nonacm]{acmart}
+\settopmatter{printacmref=false, printccs=false, printfolios=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+\usepackage{booktabs}
+\usepackage{multirow}
+
+\begin{document}
+
+\title{Reproducing Hierarchical Visual Primitive Experts and Robustifying Them with Adversarial Primitive Augmentation for Compositional Zero-Shot Learning}
+\subtitle{CS 412 Machine Learning --- Intermediate Project Report}
+
+\author{Xinshuo Wang (UIN: 655193475)}
+\affiliation{%
+  \institution{University of Illinois Chicago}
+  \city{Chicago}\state{IL}\country{USA}}
+\email{xwang921@uic.edu}
+
+\renewcommand{\shortauthors}{Xinshuo Wang (UIN 655193475)}
+
+\begin{abstract}
+Compositional zero-shot learning (CZSL) recognizes \emph{attribute--object} compositions (e.g., \textit{canvas loafers}) that never appear in training by recombining primitives learned from seen pairs. This project starts from CoT~\cite{kim2023cot} (ICCV 2023), a ViT-based method with hierarchical primitive experts, and extends it with three components: a context-aware fusion module (CFM) that composes attribute and object features with convolution and self-attention, an adversarial robustness enhancement module (AREM) that trains on gradient-based perturbations of the primitive features, and a fixed-threshold feasibility filter based on ConceptNet. So far we have prepared the three benchmarks, implemented the full model, and trained and evaluated it on UT-Zappos in the closed-world setting, where it reaches 41.9\% AUC, 7.1 points above CoT. A first ablation shows that the adversarial losses alone add 4.4 AUC points. Training on the two larger benchmarks, MIT-States and C-GQA, is in progress. The remaining work covers these datasets, the open-world evaluation, hyperparameter and component ablations, the study of \emph{why} the adversarial module helps, and the demo.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+Visual concepts are compositional: the same object appears in many states (\textit{sliced}, \textit{ripe}, \textit{rotten apple}), and the same attribute applies to many objects (\textit{leather boots}, \textit{leather sandals}). The number of attribute--object pairs grows multiplicatively with the size of the vocabularies, so it is impossible to collect labeled images for every pair, and many valid pairs are rare or absent in any training set. Recognizing such unseen compositions is useful in practice, e.g., for fine-grained product search in e-commerce, open-vocabulary image retrieval, and robots that must reason about object states. Humans do this easily: having seen \textit{wet dogs} and \textit{dry streets}, we recognize a \textit{wet street}. \emph{Compositional zero-shot learning} (CZSL) asks models to do the same.
+
+\paragraph{Previous work.} Early CZSL methods compose separately learned primitives: RedWine~\cite{misra2017redwine} composes classifier weights, attributes as operators~\cite{nagarajan2018aoop} transform object embeddings, TMN~\cite{purushwalkam2019tmn} gates a set of modules per pair, and CGE~\cite{naeem2021cge} propagates information over a graph of attributes, objects and pairs. They all match pairs against one global image feature in which attribute and object information is mixed. Later work therefore disentangles the primitives in the visual space (OADis~\cite{saini2022oadis}, ADE~\cite{hao2023ade}, CANet~\cite{wang2023canet}) or learns prompts on CLIP (CSP~\cite{nayak2023csp}, Troika~\cite{huang2024troika}). In the open world, where every pair is a candidate, feasibility scores are used to remove implausible pairs (CompCos~\cite{mancini2021compcos}, KG-SP~\cite{karthik2022kgsp}).
+
+\paragraph{Starting point and motivation.} CoT~\cite{kim2023cot} builds hierarchical \emph{primitive experts} on a ViT-B/16: an object expert from the last layer and an object-guided attribute expert from intermediate layers. We identified three limitations. (1) Strict disentanglement and simple concatenation lose the natural context between an attribute and its object. (2) The experts are trained only on clean features of seen pairs, so they may fit spurious seen-pair correlations and be sensitive to visual noise. (3) There is no explicit model of which pairs are plausible. Adversarial perturbations, originally designed to attack models~\cite{goodfellow2015fgsm,madry2018pgd}, can also act as strong data augmentation~\cite{xie2020advprop,li2024pbadv}, which motivates using them on the primitive features.
+
+\paragraph{Progress so far.} (1) A data and evaluation pipeline for three benchmarks. (2) The full model: CoT plus a \emph{context-aware fusion module} (CFM), an \emph{adversarial robustness enhancement module} (AREM) and a \emph{fixed-threshold ConceptNet filter}. (3) Closed-world results on UT-Zappos, compared with ten published methods. (4) An ablation of the adversarial loss terms on UT-Zappos. Section~\ref{sec:remaining} lists what remains.
+
+\section{Problem Description}
+\paragraph{Formal definition.} Let $\mathcal{A}$ and $\mathcal{O}$ be the attribute and object vocabularies and $\mathcal{Y}=\mathcal{A}\times\mathcal{O}$ the set of all compositions, split into seen pairs $\mathcal{Y}_s$ and unseen pairs $\mathcal{Y}_u$ with $\mathcal{Y}_s\cap\mathcal{Y}_u=\emptyset$. The training set $\mathcal{D}_{tr}=\{(x_i,y_i)\}$ contains only images with labels $y_i=(a_i,o_i)\in\mathcal{Y}_s$. A model learns a compatibility score $c(x,a,o)$ and predicts
+\begin{equation}
+\hat y=\arg\max_{(a,o)\in\mathcal{Y}_{test}} c(x,a,o).
+\end{equation}
+In the \emph{closed-world} (generalized) setting, $\mathcal{Y}_{test}=\mathcal{Y}_s\cup\mathcal{Y}_u$ contains the seen pairs and a known list of unseen test pairs. In the \emph{open-world} setting, $\mathcal{Y}_{test}=\mathcal{Y}$: 192 candidates on UT-Zappos, 28{,}175 on MIT-States and 278{,}362 on C-GQA, most of which are implausible (\textit{metallic cloud}). This report covers the closed world on UT-Zappos; the other datasets and the open world are part of the remaining work.
+
+\paragraph{Challenges.} (i) \emph{Contextuality}: an attribute looks very different on different objects (\textit{wet dog} vs.\ \textit{wet street}). (ii) \emph{Seen bias}: a model trained only on $\mathcal{Y}_s$ gives higher scores to seen pairs. (iii) \emph{A huge output space} in the open world. (iv) \emph{Fine-grained, long-tailed attributes}, e.g., \textit{leather} vs.\ \textit{synthetic} shoes differ only in subtle texture, and a few attributes dominate the training data.
+
+\paragraph{Evaluation.} Following the standard protocol~\cite{purushwalkam2019tmn,mancini2021compcos}, a calibration bias $\beta$ is added to the scores of unseen pairs; sweeping $\beta$ traces a curve of seen accuracy (S) vs.\ unseen accuracy (U). We report best S, best U, the best harmonic mean $\mathrm{HM}=\max_\beta 2SU/(S+U)$ and the area under the S--U curve (AUC). HM and AUC are the main metrics. In ablations we also report attribute (A) and object (O) accuracy. All numbers are top-1 accuracy on the test split, in \%.
+
+\section{Data}
+We use the natural generalized splits~\cite{purushwalkam2019tmn} of three public benchmarks (Table~\ref{tab:data}).
+\begin{itemize}
+\item \textbf{UT-Zappos}~\cite{yu2014zappos}: shoe images with 16 fine-grained material attributes (e.g., \textit{leather}, \textit{suede}, \textit{canvas}) and 12 shoe types. It is small, but the attributes are visually subtle; 76 of its 192 possible pairs never occur.
+\item \textbf{MIT-States}~\cite{isola2015mit}: about 53k web images of everyday objects in different states (115 attributes, 245 objects). Its labels were collected from the web and contain some noise.
+\item \textbf{C-GQA}~\cite{naeem2021cge}: built from GQA scene images; the largest label space (413 attributes, 674 objects, 7{,}767 closed-world pairs) and the hardest benchmark.
+\end{itemize}
+\paragraph{Preprocessing.} Each dataset provides a metadata file with image path, attribute, object and split; images whose attribute is \texttt{NA} or whose pair is outside the split are dropped. Training images are augmented with random resized crops ($224\times224$) and horizontal flips; validation and test images are resized to 256 and center-cropped to 224, and all images are normalized with ImageNet statistics. Attribute and object names are mapped to 600-d word vectors by concatenating GloVe~\cite{pennington2014glove} and word2vec~\cite{mikolov2013word2vec}. We restrict the vocabulary to the label set of each benchmark. The counts in Table~\ref{tab:data} were computed from our local copies of the split files.
+
+\begin{table}[t]
+\caption{Dataset statistics (s/u: seen/unseen pairs).}
+\label{tab:data}
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrccr}
+\toprule
+Dataset & $|\mathcal{A}|$ & $|\mathcal{O}|$ & Train pairs & Val / Test pairs (s/u) & Train / Val / Test imgs \\
+\midrule
+UT-Zappos & 16 & 12 & 83 & 15/15, 18/18 & 23.0k / 3.2k / 2.9k \\
+MIT-States & 115 & 245 & 1262 & 300/300, 400/400 & 30.3k / 10.4k / 13.0k \\
+C-GQA & 413 & 674 & 5592 & 1040/1252, 888/923 & 26.9k / 7.3k / 5.1k \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figs/framework.png}
+\caption{Overview of our model. A ViT-B/16 produces multi-layer features $f_{cls}$, from which the attribute feature $f_a$ and the object feature $f_o$ are extracted. The context-aware fusion module (CFM, bottom) combines $[f_a,f_o]$ with $f_{cls}$ through convolution and self-attention to obtain the composed feature $f_c$. The adversarial robustness enhancement module (AREM, right) perturbs the primitive features along the loss gradient and adds the adversarial loss $\mathcal{L}_{adv}$. At inference, the cosine scores $c(a,o)$ are filtered by ConceptNet feasibility scores $s(a,o)$ with a fixed threshold.}
+\label{fig:framework}
+\end{figure*}
+
+\section{Method}
+Figure~\ref{fig:framework} shows the model. All visual and semantic representations are projected into a shared embedding space and compared by cosine similarity.
+
+\paragraph{Feature extraction (from CoT).} A ViT-B/16~\cite{dosovitskiy2021vit} produces features of several layers, $f_{cls}=\{f_{l_1},\dots,f_{l_N}\}$. Following CoT~\cite{kim2023cot}, the object feature $f_o$ is projected from the final \texttt{[CLS]} token, and the attribute feature $f_a$ is built top-down from layers 9, 6 and 3 with channel and spatial attention guided by $f_o$. Word vectors $w(\cdot)$ of attributes and objects are passed through a label-embedding network. The primitive losses are temperature-scaled cross-entropies, e.g.
+\begin{equation}
+\mathcal{L}_{attr}=-\log\frac{\exp(\cos(f_a,w(a_i))/T_a)}{\sum_{a_k\in\mathcal{A}}\exp(\cos(f_a,w(a_k))/T_a)},
+\end{equation}
+and $\mathcal{L}_{obj}$ is defined in the same way.
+
+\paragraph{Context-aware fusion module (CFM).} Instead of composing $f_a$ and $f_o$ by concatenation only, we first map $[f_a,f_o]$ to a primitive-aware representation with an MLP $g(\cdot)$, and then fuse it with the multi-layer visual feature:
+\begin{equation}
+f_c=h\big([f_{cls},\,g([f_a,f_o])]\big),
+\end{equation}
+where $h(\cdot)$ applies convolutional layers (local interactions between visual and semantic features), then self-attention (global context), and finally an MLP. The pair loss $\mathcal{L}_{comp}$ is a cross-entropy over $\cos(f_c,w(a,o))$ with temperature $T_c$.
+
+\paragraph{Adversarial robustness enhancement module (AREM).} During training we create harder versions of the primitive features. We compute $\mathcal{L}_{attr}$, take its gradient with respect to $f_a$, and move $f_a$ along the gradient direction:
+\begin{equation}
+\tilde f_a=f_a+\epsilon\cdot\frac{\nabla_{f_a}\mathcal{L}_{attr}}{\lVert\nabla_{f_a}\mathcal{L}_{attr}\rVert_2+\delta},
+\end{equation}
+where $\epsilon$ controls the perturbation size and $\delta$ is a small constant. This is an FGSM-style~\cite{goodfellow2015fgsm} step in feature space. $\tilde f_o$ is obtained in the same way from $\mathcal{L}_{obj}$. The classifiers must still predict the correct labels from $\tilde f_a$ and $\tilde f_o$ (losses $\mathcal{L}_{aa}$, $\mathcal{L}_{ao}$), and the perturbed primitives are composed into a pair embedding trained with a pair loss $\mathcal{L}_{ac}$:
+\begin{equation}
+\mathcal{L}_{adv}=\mathcal{L}_{aa}+\mathcal{L}_{ao}+\mathcal{L}_{ac}.
+\end{equation}
+
+\paragraph{Fixed-threshold feasibility filter.} We take a feasibility score $s(a,o)$ for every pair from ConceptNet~\cite{speer2017conceptnet} (e.g., \textit{red shoes} scores high and \textit{opaque cloud} low). It weights the pair loss during training and filters predictions at test time with a fixed threshold $\tau$ tuned on the validation set:
+\begin{equation}
+c'(a,o)=\begin{cases}c(a,o)\cdot s(a,o), & s(a,o)\ge\tau,\\ 0, & \text{otherwise.}\end{cases}
+\end{equation}
+
+\paragraph{Training and inference.} The total loss is
+\begin{equation}
+\mathcal{L}=\mathcal{L}_{attr}+\mathcal{L}_{obj}+\mathcal{L}_{comp}+\lambda\,\mathcal{L}_{adv}.
+\end{equation}
+At test time the pair score is $c(a,o)=\cos(f_a,w(a))+\cos(f_o,w(o))+\cos(f_c,w(a,o))$, followed by the filter above. AREM only changes training, so inference costs the same as without it.
+
+\section{What Has Been Done}
+\subsection{Implementation and setup}
+We built on the public CoT code base and added CFM, AREM, the feasibility filter, a configuration file per dataset, and an evaluation script that reports S, U, HM, AUC and primitive accuracy. Following ADE~\cite{hao2023ade}, the visual backbone is a frozen ViT-B/16 pre-trained on ImageNet with self-supervision (DINO~\cite{caron2021dino}). The label-embedding network has three fully connected layers with ReLU and two dropout layers and outputs 600-d embeddings aligned with the word vectors. We train the new modules with Adam at learning rate $5\times10^{-5}$, temperatures $T_a=T_o=0.01$ and $T_c=0.05$, and, for now, a fixed adversarial weight $\lambda=2$ and threshold $\tau=0.10$; both will be tuned later. Training runs on one NVIDIA RTX 4060 Ti GPU with batch size 128 for 64 epochs, and the checkpoint with the best validation AUC is evaluated on the test set.
+
+\begin{table}[t]
+\caption{Closed-world results on UT-Zappos (test set, \%). Baseline numbers are from the corresponding papers and prior comparisons with a ViT-B backbone. Best in \textbf{bold}.}
+\label{tab:closed}
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+Method & AUC & HM & S & U \\
+\midrule
+CompCos~\cite{mancini2021compcos} & 31.8 & 48.1 & 58.8 & 63.8 \\
+Co-CGE~\cite{mancini2022cocge} & 30.8 & 44.6 & 60.9 & 62.6 \\
+OADis~\cite{saini2022oadis} & 32.7 & 46.9 & 60.7 & 66.7 \\
+ADE~\cite{hao2023ade} & 35.1 & 51.1 & 63.0 & 64.3 \\
+CoT~\cite{kim2023cot} & 34.8 & 48.7 & 60.8 & 64.9 \\
+PBadv~\cite{li2024pbadv} & 39.6 & 55.2 & 64.3 & 70.4 \\
+DBC~\cite{zhang2024dbc} & 35.4 & 51.3 & 63.0 & 67.5 \\
+KGT-Net~\cite{panda2024kgtnet} & 34.6 & \textbf{61.8} & 65.5 & \textbf{73.8} \\
+CA-GCN~\cite{liu2025cagcn} & 36.2 & 49.8 & 64.0 & 66.7 \\
+AOGN-CZSL~\cite{yang2025aogn} & 39.3 & 53.8 & \textbf{66.9} & 68.6 \\
+\midrule
+Ours & \textbf{41.9} & 56.0 & 66.0 & 72.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Closed-world results on UT-Zappos}
+We started with UT-Zappos because it is the smallest benchmark and allows fast iteration. Table~\ref{tab:closed} compares our model with ten published methods, all with a ViT-B backbone. Compared with \textbf{CoT}, the method we build on, AUC improves from 34.8 to 41.9 (+7.1), HM from 48.7 to 56.0 (+7.3), and unseen accuracy, the main target of CZSL, from 64.9 to 72.3 (+7.4). Our model also has the highest AUC among all methods, 2.3 points above the strongest baseline, PBadv, which also uses adversarial training. KGT-Net has a higher HM (61.8) and unseen accuracy but a much lower AUC (34.6), so our model gives a better trade-off over the whole range of the calibration bias, but it is not best on every metric. UT-Zappos is small and has only 16 attributes, so we expect the larger benchmarks to be a harder test of the method.
+
+\begin{table}[t]
+\caption{Loss ablation on UT-Zappos (closed world, \%). $\mathcal{L}_{base}=\mathcal{L}_{attr}+\mathcal{L}_{obj}+\mathcal{L}_{comp}$.}
+\label{tab:loss}
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Loss & AUC & HM & S & U & A & O \\
+\midrule
+$\mathcal{L}_{base}$ & 37.5 & 51.6 & 64.7 & 69.5 & 49.5 & 77.9 \\
+$\mathcal{L}_{base}+\mathcal{L}_{ac}$ & 40.5 & 54.9 & 65.7 & 70.2 & 50.0 & 73.7 \\
+$\mathcal{L}_{base}+\mathcal{L}_{aa}+\mathcal{L}_{ao}$ & 40.8 & 55.1 & 65.0 & 71.1 & 50.7 & 74.5 \\
+$\mathcal{L}_{base}+\mathcal{L}_{aa}+\mathcal{L}_{ao}+\mathcal{L}_{ac}$ & \textbf{41.9} & \textbf{56.0} & \textbf{66.0} & \textbf{72.3} & \textbf{51.1} & \textbf{78.4} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Ablation of the adversarial losses}
+Table~\ref{tab:loss} adds the adversarial losses one group at a time on UT-Zappos. The pair-level loss $\mathcal{L}_{ac}$ alone raises AUC by 3.0 points, and the primitive-level losses $\mathcal{L}_{aa}+\mathcal{L}_{ao}$ by 3.3 points. Using all of them gives the best result (+4.4 AUC, +4.4 HM), with the largest gain on unseen pairs (69.5 to 72.3), as intended. Interestingly, each partial setting lowers object accuracy (77.9 to 73.7 / 74.5), and only the full setting restores it (78.4); perturbing only one side seems to shift the balance between the primitive branches. We do not yet understand this effect and will study it further.
+
+\subsection{Observations and open questions}
+(1) On UT-Zappos the adversarial module gives a clear gain, and both the primitive-level and the pair-level perturbations contribute. (2) The gain concentrates on unseen pairs, which supports the idea that perturbing primitives reduces reliance on seen-pair correlations. Several questions remain open: whether the gains carry over to the much larger MIT-States and C-GQA; how sensitive the model is to the adversarial weight $\lambda$ and the threshold $\tau$, which we have so far fixed at $\lambda=2$ and $\tau=0.10$; and whether the \emph{adversarial direction} matters, or any perturbation of similar size would work equally well.
+
+\section{What Remains}
+\label{sec:remaining}
+\begin{itemize}
+\item \textbf{MIT-States and C-GQA} (Nov 1--10): finish training on the two larger benchmarks (training is in progress) and compare with the same ten methods in the closed world.
+\item \textbf{Open-world evaluation} (Nov 1--10): evaluate all three datasets with every attribute--object pair as a candidate and compare with CompCos~\cite{mancini2021compcos}, KG-SP~\cite{karthik2022kgsp} and recent open-world methods.
+\item \textbf{Hyperparameter study} (Nov 10--22): sweep the adversarial weight $\lambda$ and the feasibility threshold $\tau$, and check whether one fixed $\tau$ works across all three datasets.
+\item \textbf{Is the adversarial direction needed?} (Nov 10--22): replace the gradient step with Gaussian noise of the same norm and with multi-step PGD~\cite{madry2018pgd}. If random noise works as well, the gain comes from regularization rather than from worst-case directions.
+\item \textbf{Separating the components} (Nov 10--22): add CFM, AREM and the filter one at a time on the same baseline, and repeat the loss ablation on MIT-States and C-GQA.
+\item \textbf{Feature and error analysis} (Nov 10--22): t-SNE of the learned embeddings under different losses, accuracy by attribute frequency, and qualitative top-$k$ predictions.
+\item \textbf{Demo and presentation} (mid-Nov): an interactive application that takes an uploaded image and shows the top-$k$ attribute--object predictions.
+\item \textbf{Final report} (Dec 1): 8--10 pages with all results.
+\end{itemize}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\end{document}
